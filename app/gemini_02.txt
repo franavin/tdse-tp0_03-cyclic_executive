@@ -1,0 +1,25 @@
+A continuación, presento el análisis de los archivos proporcionados y el impacto que tiene la macro de registro de eventos (logging) en el rendimiento de la aplicación.
+
+### 1. Análisis del Código Fuente
+
+*   **`app.c`:** Actúa como el núcleo de la aplicación al implementar un planificador de tareas (Ejecutivo Cíclico) impulsado por eventos temporales[cite: 6]. Contiene las rutinas de inicialización (`app_init()`) y el bucle principal (`app_update()`), encargados de llevar la contabilidad del tiempo (mediante `g_app_tick_cnt` y `g_app_runtime_us`) y ejecutar secuencialmente las tareas configuradas en `task_cfg_list`[cite: 6].
+*   **`logger.h`:** Define las macros utilizadas para enviar mensajes de depuración[cite: 8]. Su característica más crítica es cómo opera `LOGGER_LOG` (invocada por `LOGGER_INFO`): antes de formatear y enviar el mensaje, **deshabilita las interrupciones globales** del microcontrolador mediante la instrucción en ensamblador `__asm("CPSID i")`, y las vuelve a habilitar al terminar con `__asm("CPSIE i")`[cite: 8].
+*   **`logger.c`:** Implementa la función de impresión de bajo nivel `logger_log_print_`[cite: 7]. Si la configuración `LOGGER_CONFIG_USE_SEMIHOSTING` está activa (que lo está en este caso, por el valor `1` en `logger.h`), utiliza `printf()` y `fflush(stdout)` para enviar la cadena a través de la interfaz de depuración del hardware[cite: 7, 8].
+
+---
+
+### 2. Impacto de usar `LOGGER_INFO()` en las variables del sistema
+
+El uso de `LOGGER_INFO()` tiene un impacto profundo en el sistema debido a dos factores combinados: **el bloqueo de interrupciones**[cite: 8] y **la lentitud inherente del "semihosting"** (transferir datos al depurador bloqueando la CPU)[cite: 7, 8].
+
+Al ejecutar el código desde `app_init()` y durante el bucle de `app_update()`, este es el impacto en las variables consultadas:
+
+*   **`g_app_tick_cnt`:**
+    *   **Impacto:** Riesgo severo de pérdida de cuenta y desincronización del tiempo real.
+    *   **Por qué:** Esta variable se actualiza en el `SysTick_Handler` (que suele ejecutarse cada 1 milisegundo)[cite: 6]. Dado que `LOGGER_INFO()` deshabilita las interrupciones[cite: 8], si el proceso de formatear e imprimir el texto mediante semihosting[cite: 7, 8] toma más de 1 ms, el microcontrolador no podrá atender la interrupción del Systick. Como resultado, no se registrará el incremento de la variable, haciendo que el tiempo reportado por el sistema sea menor al tiempo físico transcurrido.
+*   **`g_app_runtime_us` (Microsegundos):**
+    *   **Impacto:** Aumento drástico y variable.
+    *   **Por qué:** Esta variable acumula el tiempo de ejecución individual de todas las tareas (la suma de los tiempos `LET` - Last Execution Time) en cada ciclo del planificador[cite: 6]. Si una de las tareas ejecutadas invoca `LOGGER_INFO()`, la CPU pasará una gran cantidad de ciclos esperando que finalice el `printf` del semihosting[cite: 7]. Todo este tiempo ocioso se sumará al tiempo de ejecución de la tarea y, por tanto, inflará el valor final de `g_app_runtime_us`.
+*   **`task_dta_list[index].WCET` (Microsegundos - µs):**
+    *   **Impacto:** Distorsión permanente del Peor Tiempo de Ejecución (Worst-Case Execution Time).
+    *   **Por qué:** El planificador mide el tiempo que toma actualizar cada tarea calculando los microsegundos transcurridos y guardándolos en la variable temporal `LET`, para luego compararlos con `WCET`[cite: 6]. Si un evento dentro de la tarea dispara un `LOGGER_INFO()`, el tiempo de demora masiva que introduce el log[cite: 7, 8] será interpretado como que *la tarea* tardó muchísimo en procesarse. En consecuencia, el `WCET` capturará ese pico enorme de microsegundos y se mantendrá permanentemente en ese valor alto[cite: 6], ensuciando la métrica real del algoritmo que se estaba probando.

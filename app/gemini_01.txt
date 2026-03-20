@@ -1,0 +1,37 @@
+Este código implementa una arquitectura "Bare Metal" basada en un planificador de tipo **Ejecutivo Cíclico (Cyclic Executive)** impulsado por eventos temporales (Tick del sistema)[cite: 3]. A continuación te explico detalladamente la función de cada archivo y la evolución de las variables clave.
+
+### 1. Análisis de los Archivos Fuente
+
+*   **`main.c`:** Es el punto de entrada de la aplicación. Se encarga de la configuración inicial del hardware (relojes, puertos GPIO, UART) e inicializa el sistema llamando a `app_init()`[cite: 2]. Posteriormente, entra en un bucle infinito `while(1)` donde ejecuta de manera constante la función `app_update()`[cite: 2].
+*   **`stm32f1xx_it.c`:** Contiene las rutinas de servicio de interrupción (ISR) del microcontrolador[cite: 1]. La más importante para esta arquitectura es `SysTick_Handler()`, la cual es disparada por un temporizador de hardware (generalmente cada 1 ms) y que invoca internamente las rutinas que actualizan los contadores de tiempo del sistema HAL[cite: 1].
+*   **`app.c`:** Es el núcleo del planificador y define la lista de tareas a ejecutar (`task_a` y `task_b`)[cite: 3].  Contiene la lógica para determinar cuándo deben ejecutarse las tareas basándose en el "Tick" del sistema, además de llevar estadísticas detalladas de rendimiento (tiempos de ejecución) mediante contadores de ciclos[cite: 3].
+*   **`task_a.c`:** Contiene la lógica de la "Tarea A", descrita como "Código Bloqueante"[cite: 4]. Sus actualizaciones dependerán del macro `TEST_X` activo, pudiendo acaparar el uso del procesador a través de bucles ciegos o esperas mediante `HAL_Delay()`[cite: 4].
+*   **`task_b.c`:** Contiene la lógica de la "Tarea B", descrita como "Código No Bloqueante"[cite: 5]. Utiliza máquinas de estado o validaciones de la diferencia de tiempo actual vs. un tiempo guardado (`HAL_GetTick()`) para simular pausas sin detener el flujo general de ejecución del microcontrolador[cite: 5].
+
+---
+
+### 2. Evolución de Variables Específicas
+
+#### `g_app_tick_cnt`
+*   **Función:** Actúa como un semáforo contador asíncrono que vincula la interrupción de hardware con el bucle principal[cite: 3].
+*   **Inicio (`app_init`):** Se inicializa con el valor `0` (`G_APP_TICK_CNT_INI`), estando la interrupción deshabilitada temporalmente para proteger el recurso compartido[cite: 3].
+*   **Durante la ejecución:**
+    *   Se incrementa en `1` cada vez que se dispara la interrupción del Systick (a través de `HAL_SYSTICK_Callback()`)[cite: 3].
+    *   En cada llamada a `app_update()`, el sistema evalúa si esta variable es mayor a `0`[cite: 3]. Si es así, significa que ocurrió al menos un "Tick" del reloj de hardware; entonces la decrementa en `1` y habilita la bandera `b_time_update_required` para procesar todas las tareas pendientes de ese intervalo[cite: 3].
+
+#### `g_app_runtime_us`
+*   **Función:** Acumula el tiempo total que tomó ejecutar todas las tareas en un ciclo específico del planificador[cite: 3].
+*   **Inicio (`app_init`):** No se inicializa explícitamente en esta función.
+*   **Durante la ejecución (`app_update`):**
+    *   Cuando se determina que es el momento de ejecutar el grupo de tareas, la variable se reinicia a `0`[cite: 3].
+    *   A medida que el bucle `for` itera y procesa cada tarea (A y B), se acumula en esta variable el tiempo de la última ejecución (LET - Last Execution Time) de cada tarea individual iterada (`g_app_runtime_us += task_dta_list[index].LET`)[cite: 3].
+
+#### `task_dta_list[index].WCET`
+*   **Unidad de medida:** Microsegundos (µs)[cite: 3].
+*   **Función:** Almacena el "Worst-Case Execution Time" (Tiempo de ejecución en el peor de los casos), es decir, el pico histórico máximo de tiempo de cómputo que ha requerido una tarea en particular[cite: 3].
+*   **Inicio (`app_init`):** Al recorrer el array de tareas, se inicializa en `0` (`TASK_X_WCET_INI`)[cite: 3].
+*   **Durante la ejecución (`app_update`):**
+    *   Tras la ejecución de cada tarea (`task_x_update`), el sistema mide cuánto tiempo real tardó utilizando un contador de ciclos subyacente (`cycle_counter_get_time_us()`) y lo guarda en su métrica `LET`[cite: 3].
+    *   Inmediatamente se evalúa: si el `WCET` actual es menor que el `LET` recién obtenido, entonces `WCET` adopta este nuevo valor máximo (`task_dta_list[index].WCET = task_dta_list[index].LET`)[cite: 3]. Esta variable nunca se reduce y siempre registra el pico máximo histórico.
+
+---

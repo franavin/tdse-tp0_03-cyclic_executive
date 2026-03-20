@@ -1,0 +1,34 @@
+Aquí tienes la explicación detallada del funcionamiento de los archivos `board.h`, `dwt.h` y `systick.c`:
+
+### 1. `board.h`
+**Propósito:** Este archivo actúa como una capa de abstracción de hardware (HAL) a nivel de placa para facilitar la portabilidad del código entre diferentes plataformas de desarrollo de STMicroelectronics.
+
+**Funcionamiento:**
+*   **Definición de Placas:** Enumera, mediante macros, una variedad de placas de desarrollo populares de la familia STM32 (Nucleo-32, Nucleo-64, Nucleo-144 y Discovery)[cite: 9].
+*   **Selección Activa:** Utiliza la macro `#define BOARD (NUCLEO_F103RC)` para determinar para qué placa específica se va a compilar el código actual[cite: 9].
+*   **Mapeo de Periféricos:** Emplea directivas de preprocesador (`#if`, `#elif`) para definir macros genéricas (`BTN_A_PIN`, `LED_A_PORT`, etc.) basándose en la placa seleccionada. Esto asocia nombres lógicos y estandarizados (como "Botón A" o "LED A") a los pines y puertos físicos reales del microcontrolador específico[cite: 9]. Por ejemplo, en una Nucleo-64, mapea el botón A al pin `B1_Pin` y establece su lógica de presionado (`BTN_A_PRESSED` a `GPIO_PIN_RESET`)[cite: 9]. Esto permite que el resto del código referencie al hardware usando estos nombres estandarizados, sin necesidad de ser reescrito si se cambia a otra placa STM32 de la lista.
+
+---
+
+### 2. `dwt.h`
+**Propósito:** Proporciona funciones en línea (inline) para acceder e interactuar directamente con el periférico de hardware DWT (Data Watchpoint and Trace) presente en los núcleos ARM Cortex-M. Su función principal en este contexto es proveer medición de tiempo de ejecución de muy alta resolución (nivel ciclo de reloj).
+
+**Funcionamiento:**
+*   **Atributo `always_inline`:** Todas las funciones están forzadas a ser copiadas directamente en el lugar donde se llaman en lugar de saltar a una subrutina, eliminando la sobrecarga de la llamada a la función (crucial para mediciones precisas)[cite: 10].
+*   **`cycle_counter_init()`:** Configura el entorno de depuración para habilitar el periférico DWT y arrancar su contador interno de 32 bits estableciéndolo en 0[cite: 10].
+*   **`cycle_counter_reset()` / `_enable()` / `_disable()`:** Manipulan los registros de hardware subyacentes (`DWT->CYCCNT` y `DWT->CTRL`) para poner a cero, arrancar o pausar el contador a demanda[cite: 10].
+*   **`cycle_counter_get()`:** Devuelve la cantidad bruta de ciclos de reloj que han transcurrido en el procesador desde el último reset del contador[cite: 10].
+*   **`cycle_counter_get_time_us()`:** Toma el valor actual de los ciclos contados y lo divide por la frecuencia del núcleo del sistema adaptada a microsegundos (`SystemCoreClock / 1000000`). Esto convierte la métrica bruta en un valor de tiempo real legible[cite: 10]. El archivo incluye un bloque de comentarios mostrando cómo usar estas funciones alrededor de pines GPIO para medir retardos con osciloscopio[cite: 10].
+
+---
+
+### 3. `systick.c`
+**Propósito:** Ofrece una función para crear demoras (delays) bloqueantes muy precisas del orden de los microsegundos, usando directamente el temporizador de hardware del núcleo llamado "SysTick" (el temporizador del sistema del ARM Cortex).
+
+**Funcionamiento de `systick_delay_us()`:**
+*   Recibe como argumento la cantidad de microsegundos a demorar (`delay_us`). Si es `0`, retorna inmediatamente[cite: 11].
+*   **Cálculo de objetivo:** Determina cuántos ticks (conteo del registro) del SysTick equivalen a la demora solicitada, basándose en la velocidad del procesador (`SystemCoreClock`)[cite: 11].
+*   **Lectura inicial:** Guarda en `start` el valor del registro `SysTick->VAL` en el instante en que inicia la función[cite: 11]. Note que el Systick por defecto es un contador descendente.
+*   **Bucle de polling:** Entra en un bucle `while(1)` infinito que consulta constantemente el valor actual del registro (`current = SysTick->VAL`)[cite: 11].
+*   **Manejo del Overrun (Wrap-around):** Calcula cuántos ticks han pasado. Si el temporizador no se reinició todavía (es decir, el valor actual es menor o igual al valor inicial), la cuenta es `start - current`[cite: 11]. Sin embargo, si el temporizador llegó a 0 y se recargó con su valor máximo (`SysTick->LOAD`), calcula la diferencia compensando este reinicio sumando el valor de carga[cite: 11].
+*   **Salida:** Cuando el tiempo acumulado (`elapsed`) es mayor o igual al objetivo calculado (`target`), rompe el bucle `break` y la función termina, devolviendo el control al programa[cite: 11].
